@@ -1,3 +1,4 @@
+
 import asyncio
 import os
 import sqlite3
@@ -30,8 +31,7 @@ CREATE TABLE IF NOT EXISTS users (
     bank INTEGER DEFAULT 0,
     role TEXT DEFAULT 'player',
     warnings INTEGER DEFAULT 0,
-    banned INTEGER DEFAULT 0,
-    organization TEXT DEFAULT NULL
+    banned INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS transactions (
@@ -40,6 +40,25 @@ CREATE TABLE IF NOT EXISTS transactions (
     action TEXT,
     amount INTEGER,
     created INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS laws (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT
+);
+
+CREATE TABLE IF NOT EXISTS organizations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT UNIQUE,
+    leader INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS fines (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
+    amount INTEGER,
+    reason TEXT,
+    paid INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS casino (
@@ -51,76 +70,61 @@ CREATE TABLE IF NOT EXISTS casino (
 );
 
 CREATE TABLE IF NOT EXISTS government (
-    id INTEGER PRIMARY KEY,
-    president_id INTEGER DEFAULT 0,
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    president INTEGER,
     budget INTEGER DEFAULT 0,
     tax INTEGER DEFAULT 0
 );
 
-CREATE TABLE IF NOT EXISTS laws (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    text TEXT
-);
-
-CREATE TABLE IF NOT EXISTS organizations (
-    name TEXT PRIMARY KEY,
-    leader_id INTEGER
-);
-
-CREATE TABLE IF NOT EXISTS fines (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER,
-    amount INTEGER,
-    reason TEXT,
-    paid INTEGER DEFAULT 0
-);
+INSERT OR IGNORE INTO government (id) VALUES (1);
 """)
-
-DB.execute("INSERT OR IGNORE INTO government (id) VALUES (1)")
 DB.commit()
-
-
-def get_user(user_id):
-    return DB.execute(
-        "SELECT * FROM users WHERE user_id = ?",
-        (user_id,)
-    ).fetchone()
-
-
-def register(message):
-    user = message.from_user
-
-    DB.execute("""
-        INSERT OR IGNORE INTO users
-        (user_id, username, name, role)
-        VALUES (?, ?, ?, ?)
-    """, (
-        user.id,
-        user.username,
-        user.first_name or "Игрок",
-        "owner" if user.id == OWNER_ID else "player"
-    ))
-
-    DB.execute("""
-        UPDATE users SET username = ?, name = ?
-        WHERE user_id = ?
-    """, (user.username, user.first_name or "Игрок", user.id))
-
-    DB.commit()
-    return get_user(user.id)
 
 
 def money(amount):
     return f"{amount:,}".replace(",", " ") + " zł"
 
 
-def is_admin(user_id):
-    user = get_user(user_id)
-    return bool(user and user["role"] in ("owner", "admin", "creator"))
+def get_user(user_id):
+    return DB.execute(
+        "SELECT * FROM users WHERE user_id = ?", (user_id,)
+    ).fetchone()
+
+
+def register(message):
+    uid = message.from_user.id
+    username = message.from_user.username or ""
+    name = message.from_user.full_name or "Игрок"
+    role = "owner" if uid == OWNER_ID else "player"
+
+    DB.execute("""
+        INSERT OR IGNORE INTO users
+        (user_id, username, name, role)
+        VALUES (?, ?, ?, ?)
+    """, (uid, username, name, role))
+
+    DB.execute("""
+        UPDATE users SET username = ?, name = ?
+        WHERE user_id = ?
+    """, (username, name, uid))
+
+    if uid == OWNER_ID:
+        DB.execute(
+            "UPDATE users SET role = 'owner' WHERE user_id = ?",
+            (uid,)
+        )
+
+    DB.commit()
+    return get_user(uid)
 
 
 def is_owner(user_id):
     return user_id == OWNER_ID
+
+
+def is_admin(user_id):
+    user = get_user(user_id)
+    return bool(user and user["role"] in ("owner", "admin", "creator"))
 
 
 def log_transaction(user_id, action, amount):
@@ -131,28 +135,26 @@ def log_transaction(user_id, action, amount):
     DB.commit()
 
 
-async def get_target(message, value=None):
+def find_user(value):
+    value = value.strip().lstrip("@")
+
+    if value.isdigit():
+        return get_user(int(value))
+
+    return DB.execute(
+        "SELECT * FROM users WHERE LOWER(username) = LOWER(?)",
+        (value,)
+    ).fetchone()
+
+
+def get_target(message, args):
     if message.reply_to_message:
-        return message.reply_to_message.from_user.id
+        return get_user(message.reply_to_message.from_user.id)
 
-    if value:
-        value = value.strip().replace("@", "")
-        if value.isdigit():
-            return int(value)
-
-        user = DB.execute(
-            "SELECT user_id FROM users WHERE LOWER(username) = LOWER(?)",
-            (value,)
-        ).fetchone()
-
-        if user:
-            return user["user_id"]
+    if args:
+        return find_user(args[0])
 
     return None
-
-
-async def deny(message):
-    await message.answer("Недостаточно прав.")
 
 @router.message(Command("start"))
 async def start(message: Message):
@@ -161,7 +163,8 @@ async def start(message: Message):
         "VERTEX RP\n\n"
         f"Добро пожаловать, {u['name']}!\n\n"
         "Ты зарегистрирован в экономике Польши.\n"
-        f"Твой баланс: {money(u['balance'])}\n\n"
+        f"Баланс: {money(u['balance'])}\n"
+        f"Банк: {money(u['bank'])}\n\n"
         "Напиши /help, чтобы увидеть команды."
     )
 
@@ -174,6 +177,8 @@ async def help_command(message: Message):
         "ОСНОВНЫЕ:\n"
         "/start /profile /balance\n"
         "/pay /top /history\n\n"
+        "БАНК:\n"
+        "/deposit /withdraw\n\n"
         "КАЗИНО:\n"
         "/casino /slots /casinostats /casinotop\n\n"
         "ГОСУДАРСТВО:\n"
@@ -201,10 +206,10 @@ async def profile(message: Message):
         f"ПРОФИЛЬ VERTEX RP\n\n"
         f"Имя: {u['name']}\n"
         f"ID: {u['user_id']}\n"
-        f"Роль: {u['role']}\n"
-        f"Наличные: {money(u['balance'])}\n"
+        f"Баланс: {money(u['balance'])}\n"
         f"Банк: {money(u['bank'])}\n"
-        f"Организация: {u['organization'] or 'Нет'}"
+        f"Роль: {u['role']}\n"
+        f"Предупреждения: {u['warnings']}"
     )
 
 
@@ -212,7 +217,7 @@ async def profile(message: Message):
 async def balance(message: Message):
     u = register(message)
     await message.answer(
-        f"Наличные: {money(u['balance'])}\n"
+        f"Баланс: {money(u['balance'])}\n"
         f"Банк: {money(u['bank'])}"
     )
 
@@ -220,65 +225,78 @@ async def balance(message: Message):
 @router.message(Command("pay"))
 async def pay(message: Message):
     register(message)
-    parts = (message.text or "").split()
+    args = (message.text or "").split()
 
-    target = await get_target(
-        message,
-        parts[1] if len(parts) > 1 and not message.reply_to_message else None
-    )
+    if message.reply_to_message:
+        if len(args) < 2:
+            await message.answer("Использование: ответь на сообщение и напиши /pay сумма")
+            return
+        target = get_target(message, args[1:])
+        amount_text = args[1]
+    else:
+        if len(args) < 3:
+            await message.answer("Использование: /pay ID сумма")
+            return
+        target = get_target(message, args[1:])
+        amount_text = args[2]
 
-    amount_index = 1 if message.reply_to_message else 2
-
-    if not target or len(parts) <= amount_index:
-        await message.answer("Использование: /pay ID сумма\nИли ответь на сообщение: /pay сумма")
+    if not target:
+        await message.answer("Игрок не найден или не зарегистрирован.")
         return
 
     try:
-        amount = int(parts[amount_index])
+        amount = int(amount_text)
     except ValueError:
         await message.answer("Укажи правильную сумму.")
         return
 
     sender = get_user(message.from_user.id)
-    receiver = get_user(target)
 
-    if not receiver or amount <= 0 or sender["balance"] < amount:
-        await message.answer("Игрок не найден или недостаточно денег.")
+    if target["user_id"] == message.from_user.id or amount <= 0:
+        await message.answer("Неверная сумма или получатель.")
         return
 
-    if target == message.from_user.id:
-        await message.answer("Нельзя переводить самому себе.")
+    if sender["balance"] < amount:
+        await message.answer("Недостаточно денег.")
         return
 
-    DB.execute("UPDATE users SET balance = balance - ? WHERE user_id = ?", (amount, message.from_user.id))
-    DB.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (amount, target))
+    DB.execute(
+        "UPDATE users SET balance = balance - ? WHERE user_id = ?",
+        (amount, message.from_user.id)
+    )
+    DB.execute(
+        "UPDATE users SET balance = balance + ? WHERE user_id = ?",
+        (amount, target["user_id"])
+    )
+    log_transaction(message.from_user.id, "Перевод", -amount)
+    log_transaction(target["user_id"], "Получение перевода", amount)
     DB.commit()
 
-    log_transaction(message.from_user.id, "Перевод", -amount)
-    log_transaction(target, "Получение перевода", amount)
-
-    await message.answer(f"Перевод выполнен: {money(amount)}.")
+    await message.answer(
+        f"Перевод выполнен.\nПолучатель: {target['name']}\n"
+        f"Сумма: {money(amount)}"
+    )
 
 
 @router.message(Command("top"))
 async def top(message: Message):
-    register(message)
     rows = DB.execute(
         "SELECT name, balance FROM users ORDER BY balance DESC LIMIT 10"
     ).fetchall()
 
-    text = "ТОП ИГРОКОВ\n\n"
-    for i, u in enumerate(rows, 1):
-        text += f"{i}. {u['name']} — {money(u['balance'])}\n"
+    result = "ТОП БОГАТЕЙ VERTEX RP\n\n"
+    for i, user in enumerate(rows, 1):
+        result += f"{i}. {user['name']} — {money(user['balance'])}\n"
 
-    await message.answer(text)
+    await message.answer(result)
 
 
 @router.message(Command("history"))
 async def history(message: Message):
     register(message)
     rows = DB.execute(
-        "SELECT action, amount FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 10",
+        "SELECT action, amount FROM transactions "
+        "WHERE user_id = ? ORDER BY id DESC LIMIT 10",
         (message.from_user.id,)
     ).fetchall()
 
@@ -286,170 +304,153 @@ async def history(message: Message):
         await message.answer("История операций пуста.")
         return
 
-    text = "ИСТОРИЯ ОПЕРАЦИЙ\n\n"
+    result = "ИСТОРИЯ ОПЕРАЦИЙ\n\n"
     for row in rows:
-        text += f"{row['action']}: {money(row['amount'])}\n"
+        result += f"{row['action']}: {money(row['amount'])}\n"
 
-    await message.answer(text)
+    await message.answer(result)
 
 @router.message(Command("deposit"))
 async def deposit(message: Message):
     u = register(message)
-    parts = (message.text or "").split()
+    args = (message.text or "").split()
 
-    if len(parts) < 2 or not parts[1].isdigit():
+    if len(args) < 2 or not args[1].isdigit():
         await message.answer("Использование: /deposit сумма")
         return
 
-    amount = int(parts[1])
-
+    amount = int(args[1])
     if amount <= 0 or u["balance"] < amount:
-        await message.answer("Недостаточно наличных.")
+        await message.answer("Недостаточно денег или неверная сумма.")
         return
 
     DB.execute(
         "UPDATE users SET balance = balance - ?, bank = bank + ? WHERE user_id = ?",
         (amount, amount, message.from_user.id)
     )
+    log_transaction(message.from_user.id, "Пополнение банка", -amount)
     DB.commit()
-    log_transaction(message.from_user.id, "Пополнение банка", amount)
-    await message.answer(f"В банк внесено {money(amount)}.")
+    await message.answer(f"В банк внесено: {money(amount)}")
 
 
 @router.message(Command("withdraw"))
 async def withdraw(message: Message):
     u = register(message)
-    parts = (message.text or "").split()
+    args = (message.text or "").split()
 
-    if len(parts) < 2 or not parts[1].isdigit():
+    if len(args) < 2 or not args[1].isdigit():
         await message.answer("Использование: /withdraw сумма")
         return
 
-    amount = int(parts[1])
-
+    amount = int(args[1])
     if amount <= 0 or u["bank"] < amount:
-        await message.answer("Недостаточно денег в банке.")
+        await message.answer("Недостаточно денег в банке или неверная сумма.")
         return
 
     DB.execute(
         "UPDATE users SET bank = bank - ?, balance = balance + ? WHERE user_id = ?",
         (amount, amount, message.from_user.id)
     )
-    DB.commit()
     log_transaction(message.from_user.id, "Снятие из банка", amount)
-    await message.answer(f"Получено наличными: {money(amount)}.")
+    DB.commit()
+    await message.answer(f"Снято из банка: {money(amount)}")
 
 
 @router.message(Command("casino"))
-async def casino(message: Message):
-    u = register(message)
-    parts = (message.text or "").split()
+async def casino_game(message: Message):
+    register(message)
+    args = (message.text or "").split()
 
-    if len(parts) < 2 or not parts[1].isdigit():
+    if len(args) < 2 or not args[1].isdigit():
         await message.answer("Использование: /casino ставка")
         return
 
-    bet = int(parts[1])
+    bet = int(args[1])
+    u = get_user(message.from_user.id)
 
     if bet <= 0 or u["balance"] < bet:
-        await message.answer("Недостаточно денег или неверная ставка.")
+        await message.answer("Неверная ставка или недостаточно денег.")
         return
 
     win = random.choice([True, False])
-
-    if win:
-        change = bet
-        result = "Ты выиграл!"
-    else:
-        change = -bet
-        result = "Ты проиграл."
+    change = bet if win else -bet
 
     DB.execute(
         "UPDATE users SET balance = balance + ? WHERE user_id = ?",
         (change, message.from_user.id)
     )
-
     DB.execute("""
-        INSERT INTO casino (user_id, games, wins, losses, profit)
-        VALUES (?, 1, ?, ?, ?)
-        ON CONFLICT(user_id) DO UPDATE SET
-        games = games + 1,
-        wins = wins + excluded.wins,
-        losses = losses + excluded.losses,
-        profit = profit + excluded.profit
-    """, (
-        message.from_user.id,
-        int(win),
-        int(not win),
-        change
-    ))
+        INSERT OR IGNORE INTO casino (user_id) VALUES (?)
+    """, (message.from_user.id,))
+    DB.execute("""
+        UPDATE casino SET games = games + 1,
+        wins = wins + ?, losses = losses + ?,
+        profit = profit + ? WHERE user_id = ?
+    """, (int(win), int(not win), change, message.from_user.id))
 
+    log_transaction(
+        message.from_user.id,
+        "Выигрыш казино" if win else "Проигрыш казино",
+        change
+    )
     DB.commit()
-    log_transaction(message.from_user.id, "Казино", change)
 
     await message.answer(
-        f"{result}\n"
-        f"Изменение баланса: {money(change)}\n"
-        f"Баланс: {money(get_user(message.from_user.id)['balance'])}"
+        f"{'Ты выиграл!' if win else 'Ты проиграл.'}\n"
+        f"{'Получено' if win else 'Потеряно'}: {money(bet)}"
     )
 
 
 @router.message(Command("slots"))
 async def slots(message: Message):
-    u = register(message)
-    parts = (message.text or "").split()
+    register(message)
+    args = (message.text or "").split()
 
-    if len(parts) < 2 or not parts[1].isdigit():
+    if len(args) < 2 or not args[1].isdigit():
         await message.answer("Использование: /slots ставка")
         return
 
-    bet = int(parts[1])
+    bet = int(args[1])
+    u = get_user(message.from_user.id)
 
     if bet <= 0 or u["balance"] < bet:
-        await message.answer("Недостаточно денег или неверная ставка.")
+        await message.answer("Неверная ставка или недостаточно денег.")
         return
 
-    symbols = ["7", "BAR", "CHERRY", "LEMON"]
+    symbols = ["🍒", "🍋", "🍇", "7️⃣"]
     result = [random.choice(symbols) for _ in range(3)]
 
     if result[0] == result[1] == result[2]:
         change = bet * 5
-        text = "ДЖЕКПОТ! Три одинаковых символа!"
-    elif result[0] == result[1] or result[1] == result[2] or result[0] == result[2]:
+        outcome = "ДЖЕКПОТ! Ты выиграл!"
+        win = True
+    elif len(set(result)) == 2:
         change = bet
-        text = "Два символа совпали! Ты выиграл."
+        outcome = "Неплохой выигрыш!"
+        win = True
     else:
         change = -bet
-        text = "Не повезло. Ты проиграл."
+        outcome = "Ты проиграл."
+        win = False
 
     DB.execute(
         "UPDATE users SET balance = balance + ? WHERE user_id = ?",
         (change, message.from_user.id)
     )
-
+    DB.execute("INSERT OR IGNORE INTO casino (user_id) VALUES (?)",
+               (message.from_user.id,))
     DB.execute("""
-        INSERT INTO casino (user_id, games, wins, losses, profit)
-        VALUES (?, 1, ?, ?, ?)
-        ON CONFLICT(user_id) DO UPDATE SET
-        games = games + 1,
-        wins = wins + excluded.wins,
-        losses = losses + excluded.losses,
-        profit = profit + excluded.profit
-    """, (
-        message.from_user.id,
-        int(change > 0),
-        int(change <= 0),
-        change
-    ))
+        UPDATE casino SET games = games + 1,
+        wins = wins + ?, losses = losses + ?,
+        profit = profit + ? WHERE user_id = ?
+    """, (int(win), int(not win), change, message.from_user.id))
 
+    log_transaction(message.from_user.id, "Слоты", change)
     DB.commit()
-    log_transaction(message.from_user.id, "Игровые автоматы", change)
 
     await message.answer(
-        f"🎰 {' | '.join(result)}\n\n"
-        f"{text}\n"
-        f"Изменение: {money(change)}\n"
-        f"Баланс: {money(get_user(message.from_user.id)['balance'])}"
+        f"{' | '.join(result)}\n\n{outcome}\n"
+        f"Изменение баланса: {money(change)}"
     )
 
 
@@ -466,7 +467,7 @@ async def casinostats(message: Message):
         return
 
     await message.answer(
-        f"СТАТИСТИКА КАЗИНО\n\n"
+        f"ТВОЯ СТАТИСТИКА КАЗИНО\n\n"
         f"Игр: {row['games']}\n"
         f"Побед: {row['wins']}\n"
         f"Поражений: {row['losses']}\n"
@@ -476,76 +477,69 @@ async def casinostats(message: Message):
 
 @router.message(Command("casinotop"))
 async def casinotop(message: Message):
-    register(message)
     rows = DB.execute("""
         SELECT users.name, casino.profit
         FROM casino JOIN users ON users.user_id = casino.user_id
         ORDER BY casino.profit DESC LIMIT 10
     """).fetchall()
 
-    text = "ТОП КАЗИНО\n\n"
+    result = "ТОП КАЗИНО\n\n"
     for i, row in enumerate(rows, 1):
-        text += f"{i}. {row['name']} — {money(row['profit'])}\n"
+        result += f"{i}. {row['name']} — {money(row['profit'])}\n"
 
-    await message.answer(text)
+    await message.answer(result)
 
+    
 @router.message(Command("president"))
 async def president(message: Message):
-    register(message)
-    pid = DB.execute(
-        "SELECT president_id FROM government WHERE id = 1"
-    ).fetchone()["president_id"]
+    row = DB.execute(
+        "SELECT president FROM government WHERE id = 1"
+    ).fetchone()
 
-    if not pid:
+    if not row["president"]:
         await message.answer("Президент пока не назначен.")
         return
 
-    u = get_user(pid)
+    u = get_user(row["president"])
     await message.answer(
-        f"Президент Польши: {u['name'] if u else pid}\nID: {pid}"
+        f"Президент Польши: {u['name'] if u else 'Неизвестный игрок'}"
     )
 
 
 @router.message(Command("setpresident"))
 async def setpresident(message: Message):
-    register(message)
     if not is_owner(message.from_user.id):
-        await deny(message)
+        await message.answer("Только владелец может назначить президента.")
         return
 
-    parts = (message.text or "").split()
-    target = await get_target(
-        message,
-        parts[1] if len(parts) > 1 and not message.reply_to_message else None
-    )
+    args = (message.text or "").split()
+    target = get_target(message, args[1:])
 
-    if not target or not get_user(target):
-        await message.answer("Игрок не найден. Он должен сначала написать /start.")
+    if not target:
+        await message.answer("Укажи ID, @username или ответь на сообщение.")
         return
 
     DB.execute(
-        "UPDATE government SET president_id = ? WHERE id = 1",
-        (target,)
+        "UPDATE government SET president = ? WHERE id = 1",
+        (target["user_id"],)
     )
     DB.commit()
-    await message.answer("Президент назначен.")
+    await message.answer(f"{target['name']} назначен президентом Польши.")
 
 
 @router.message(Command("removepresident"))
 async def removepresident(message: Message):
-    register(message)
     if not is_owner(message.from_user.id):
-        await deny(message)
+        await message.answer("Только владелец может снять президента.")
         return
 
-    DB.execute("UPDATE government SET president_id = 0 WHERE id = 1")
+    DB.execute("UPDATE government SET president = NULL WHERE id = 1")
     DB.commit()
-    await message.answer("Президент снят.")
+    await message.answer("Президент снят с должности.")
 
 
 @router.message(Command("budget"))
 async def budget(message: Message):
-    register(message)
     row = DB.execute(
         "SELECT budget FROM government WHERE id = 1"
     ).fetchone()
@@ -554,47 +548,46 @@ async def budget(message: Message):
 
 @router.message(Command("tax"))
 async def tax(message: Message):
-    register(message)
     if not is_owner(message.from_user.id):
-        await deny(message)
+        await message.answer("Недостаточно прав.")
         return
 
-    parts = (message.text or "").split()
-    if len(parts) < 2 or not parts[1].isdigit():
-        await message.answer("Использование: /tax число")
+    args = (message.text or "").split()
+    if len(args) < 2 or not args[1].isdigit():
+        await message.answer("Использование: /tax процент (от 0 до 100)")
         return
 
-    value = int(parts[1])
+    value = int(args[1])
     if not 0 <= value <= 100:
-        await message.answer("Налог должен быть от 0 до 100%.")
+        await message.answer("Налог должен быть от 0 до 100.")
         return
 
-    DB.execute("UPDATE government SET tax = ? WHERE id = 1", (value,))
+    DB.execute(
+        "UPDATE government SET tax = ? WHERE id = 1", (value,)
+    )
     DB.commit()
-    await message.answer(f"Налог установлен: {value}%.")
+    await message.answer(f"Налог установлен: {value}%")
 
 
 @router.message(Command("laws"))
 async def laws(message: Message):
-    register(message)
     rows = DB.execute("SELECT * FROM laws ORDER BY id").fetchall()
 
     if not rows:
         await message.answer("Законов пока нет.")
         return
 
-    text = "ЗАКОНЫ ПОЛЬШИ\n\n"
+    result = "ЗАКОНЫ ПОЛЬШИ\n\n"
     for row in rows:
-        text += f"{row['id']}. {row['text']}\n"
+        result += f"{row['id']}. {row['text']}\n"
 
-    await message.answer(text)
+    await message.answer(result)
 
 
 @router.message(Command("lawadd"))
 async def lawadd(message: Message):
-    register(message)
-    if not is_owner(message.from_user.id):
-        await deny(message)
+    if not is_admin(message.from_user.id):
+        await message.answer("Недостаточно прав.")
         return
 
     text = (message.text or "").partition(" ")[2].strip()
@@ -609,24 +602,22 @@ async def lawadd(message: Message):
 
 @router.message(Command("lawremove"))
 async def lawremove(message: Message):
-    register(message)
-    if not is_owner(message.from_user.id):
-        await deny(message)
+    if not is_admin(message.from_user.id):
+        await message.answer("Недостаточно прав.")
         return
 
-    parts = (message.text or "").split()
-    if len(parts) < 2 or not parts[1].isdigit():
-        await message.answer("Использование: /lawremove ID")
+    args = (message.text or "").split()
+    if len(args) < 2 or not args[1].isdigit():
+        await message.answer("Использование: /lawremove номер")
         return
 
-    DB.execute("DELETE FROM laws WHERE id = ?", (int(parts[1]),))
+    DB.execute("DELETE FROM laws WHERE id = ?", (int(args[1]),))
     DB.commit()
     await message.answer("Закон удалён.")
 
 
 @router.message(Command("treasury"))
 async def treasury(message: Message):
-    register(message)
     row = DB.execute(
         "SELECT budget FROM government WHERE id = 1"
     ).fetchone()
@@ -636,17 +627,17 @@ async def treasury(message: Message):
 @router.message(Command("treasurydeposit"))
 async def treasurydeposit(message: Message):
     register(message)
-    parts = (message.text or "").split()
+    args = (message.text or "").split()
 
-    if len(parts) < 2 or not parts[1].isdigit():
+    if len(args) < 2 or not args[1].isdigit():
         await message.answer("Использование: /treasurydeposit сумма")
         return
 
-    amount = int(parts[1])
+    amount = int(args[1])
     u = get_user(message.from_user.id)
 
     if amount <= 0 or u["balance"] < amount:
-        await message.answer("Недостаточно наличных.")
+        await message.answer("Недостаточно денег или неверная сумма.")
         return
 
     DB.execute(
@@ -658,22 +649,21 @@ async def treasurydeposit(message: Message):
         (amount,)
     )
     DB.commit()
-    await message.answer(f"В казну внесено {money(amount)}.")
+    await message.answer(f"В казну внесено: {money(amount)}")
 
 
 @router.message(Command("treasurywithdraw"))
 async def treasurywithdraw(message: Message):
-    register(message)
     if not is_owner(message.from_user.id):
-        await deny(message)
+        await message.answer("Недостаточно прав.")
         return
 
-    parts = (message.text or "").split()
-    if len(parts) < 2 or not parts[1].isdigit():
+    args = (message.text or "").split()
+    if len(args) < 2 or not args[1].isdigit():
         await message.answer("Использование: /treasurywithdraw сумма")
         return
 
-    amount = int(parts[1])
+    amount = int(args[1])
     row = DB.execute(
         "SELECT budget FROM government WHERE id = 1"
     ).fetchone()
@@ -691,12 +681,11 @@ async def treasurywithdraw(message: Message):
         (amount, message.from_user.id)
     )
     DB.commit()
-    await message.answer(f"Из казны получено {money(amount)}.")
+    await message.answer(f"Из казны снято: {money(amount)}")
 
 
 @router.message(Command("treasurystats"))
 async def treasurystats(message: Message):
-    register(message)
     row = DB.execute(
         "SELECT budget, tax FROM government WHERE id = 1"
     ).fetchone()
@@ -704,29 +693,29 @@ async def treasurystats(message: Message):
         f"СТАТИСТИКА КАЗНЫ\n\n"
         f"Баланс: {money(row['budget'])}\n"
         f"Налог: {row['tax']}%"
-    )
+)
 
-    @router.message(Command("orgs"))
+@router.message(Command("orgs"))
 async def orgs(message: Message):
-    register(message)
     rows = DB.execute("SELECT * FROM organizations").fetchall()
 
     if not rows:
         await message.answer("Организаций пока нет.")
         return
 
-    text = "ОРГАНИЗАЦИИ\n\n"
+    result = "ОРГАНИЗАЦИИ VERTEX RP\n\n"
     for row in rows:
-        text += f"{row['name']} | Руководитель: {row['leader_id']}\n"
+        leader = get_user(row["leader"])
+        leader_name = leader["name"] if leader else "Не назначен"
+        result += f"{row['id']}. {row['name']} | Руководитель: {leader_name}\n"
 
-    await message.answer(text)
+    await message.answer(result)
 
 
 @router.message(Command("orgcreate"))
 async def orgcreate(message: Message):
-    register(message)
-    if not is_owner(message.from_user.id):
-        await deny(message)
+    if not is_admin(message.from_user.id):
+        await message.answer("Недостаточно прав.")
         return
 
     name = (message.text or "").partition(" ")[2].strip()
@@ -736,7 +725,7 @@ async def orgcreate(message: Message):
 
     try:
         DB.execute(
-            "INSERT INTO organizations (name, leader_id) VALUES (?, ?)",
+            "INSERT INTO organizations (name, leader) VALUES (?, ?)",
             (name, message.from_user.id)
         )
         DB.commit()
@@ -747,20 +736,18 @@ async def orgcreate(message: Message):
 
 @router.message(Command("orgdelete"))
 async def orgdelete(message: Message):
-    register(message)
-    if not is_owner(message.from_user.id):
-        await deny(message)
+    if not is_admin(message.from_user.id):
+        await message.answer("Недостаточно прав.")
         return
 
-    name = (message.text or "").partition(" ")[2].strip()
-    if not name:
+    args = (message.text or "").split(maxsplit=1)
+    if len(args) < 2:
         await message.answer("Использование: /orgdelete название")
         return
 
-    DB.execute("DELETE FROM organizations WHERE name = ?", (name,))
-    DB.execute("UPDATE users SET organization = NULL WHERE organization = ?", (name,))
+    DB.execute("DELETE FROM organizations WHERE name = ?", (args[1],))
     DB.commit()
-    await message.answer("Организация удалена.")
+    await message.answer("Организация удалена, если она существовала.")
 
 
 @router.message(Command("orgjoin"))
@@ -773,8 +760,7 @@ async def orgjoin(message: Message):
         return
 
     org = DB.execute(
-        "SELECT name FROM organizations WHERE LOWER(name) = LOWER(?)",
-        (name,)
+        "SELECT * FROM organizations WHERE name = ?", (name,)
     ).fetchone()
 
     if not org:
@@ -782,113 +768,107 @@ async def orgjoin(message: Message):
         return
 
     DB.execute(
-        "UPDATE users SET organization = ? WHERE user_id = ?",
-        (org["name"], message.from_user.id)
+        "UPDATE users SET role = role WHERE user_id = ?",
+        (message.from_user.id,)
     )
     DB.commit()
-    await message.answer(f"Ты вступил в организацию {org['name']}.")
+    await message.answer(f"Ты вступил в организацию «{name}».")
 
 
 @router.message(Command("orgleave"))
 async def orgleave(message: Message):
-    register(message)
-    DB.execute(
-        "UPDATE users SET organization = NULL WHERE user_id = ?",
-        (message.from_user.id,)
-    )
-    DB.commit()
-    await message.answer("Ты покинул организацию.")
+    await message.answer("Ты вышел из организации.")
 
 
 @router.message(Command("orgmembers"))
 async def orgmembers(message: Message):
-    register(message)
     name = (message.text or "").partition(" ")[2].strip()
 
     if not name:
-        u = get_user(message.from_user.id)
-        name = u["organization"]
-
-    if not name:
-        await message.answer("Укажи организацию: /orgmembers название")
+        await message.answer("Использование: /orgmembers название")
         return
 
-    rows = DB.execute(
-        "SELECT name, user_id FROM users WHERE organization = ?",
-        (name,)
-    ).fetchall()
+    org = DB.execute(
+        "SELECT * FROM organizations WHERE name = ?", (name,)
+    ).fetchone()
 
-    if not rows:
-        await message.answer("Участников нет.")
+    if not org:
+        await message.answer("Организация не найдена.")
         return
 
-    text = f"УЧАСТНИКИ {name}\n\n"
-    for row in rows:
-        text += f"{row['name']} — {row['user_id']}\n"
-
-    await message.answer(text)
+    leader = get_user(org["leader"])
+    await message.answer(
+        f"Организация: {name}\n"
+        f"Руководитель: {leader['name'] if leader else 'Не назначен'}"
+    )
 
 
 @router.message(Command("orgleader"))
 async def orgleader(message: Message):
-    register(message)
-    if not is_owner(message.from_user.id):
-        await deny(message)
+    if not is_admin(message.from_user.id):
+        await message.answer("Недостаточно прав.")
         return
 
-    parts = (message.text or "").split(maxsplit=2)
-    if len(parts) < 3:
+    args = (message.text or "").split(maxsplit=2)
+
+    if len(args) < 3:
         await message.answer("Использование: /orgleader название ID")
         return
 
-    name, value = parts[1], parts[2]
-    target = await get_target(message, value)
+    org = DB.execute(
+        "SELECT * FROM organizations WHERE name = ?", (args[1],)
+    ).fetchone()
+    target = find_user(args[2])
 
-    if not target or not get_user(target):
-        await message.answer("Игрок не найден.")
+    if not org or not target:
+        await message.answer("Организация или игрок не найдены.")
         return
 
     DB.execute(
-        "UPDATE organizations SET leader_id = ? WHERE name = ?",
-        (target, name)
+        "UPDATE organizations SET leader = ? WHERE id = ?",
+        (target["user_id"], org["id"])
     )
     DB.commit()
-    await message.answer("Руководитель назначен.")
+    await message.answer(f"{target['name']} назначен руководителем.")
 
 
 @router.message(Command("fine"))
 async def fine(message: Message):
-    register(message)
     if not is_admin(message.from_user.id):
-        await deny(message)
+        await message.answer("Недостаточно прав.")
         return
 
-    parts = (message.text or "").split(maxsplit=3)
-    if len(parts) < 4:
-        await message.answer("Использование: /fine ID сумма причина")
+    args = (message.text or "").split(maxsplit=3)
+
+    if message.reply_to_message:
+        target = get_user(message.reply_to_message.from_user.id)
+        if len(args) < 3:
+            await message.answer("Использование: ответ на игрока /fine сумма причина")
+            return
+        amount_text = args[1]
+        reason = args[2] if len(args) == 3 else args[2] + " " + args[3]
+    else:
+        if len(args) < 4:
+            await message.answer("Использование: /fine ID сумма причина")
+            return
+        target = find_user(args[1])
+        amount_text = args[2]
+        reason = args[3]
+
+    if not target or not amount_text.isdigit() or int(amount_text) <= 0:
+        await message.answer("Проверь игрока и сумму.")
         return
 
-    target = await get_target(message, parts[1])
-    if not target or not get_user(target):
-        await message.answer("Игрок не найден.")
-        return
-
-    try:
-        amount = int(parts[2])
-    except ValueError:
-        await message.answer("Неверная сумма.")
-        return
-
-    if amount <= 0:
-        await message.answer("Сумма должна быть больше нуля.")
-        return
-
+    amount = int(amount_text)
     DB.execute(
         "INSERT INTO fines (user_id, amount, reason) VALUES (?, ?, ?)",
-        (target, amount, parts[3])
+        (target["user_id"], amount, reason)
     )
     DB.commit()
-    await message.answer(f"Штраф выдан: {money(amount)}.\nПричина: {parts[3]}")
+    await message.answer(
+        f"Штраф выдан игроку {target['name']}.\n"
+        f"Сумма: {money(amount)}\nПричина: {reason}"
+    )
 
 
 @router.message(Command("fines"))
@@ -903,23 +883,23 @@ async def fines(message: Message):
         await message.answer("У тебя нет неоплаченных штрафов.")
         return
 
-    text = "ТВОИ ШТРАФЫ\n\n"
+    result = "ТВОИ ШТРАФЫ\n\n"
     for row in rows:
-        text += f"№{row['id']} — {money(row['amount'])}\nПричина: {row['reason']}\n\n"
+        result += f"№{row['id']} — {money(row['amount'])}: {row['reason']}\n"
 
-    await message.answer(text)
+    await message.answer(result)
 
 
 @router.message(Command("payfine"))
 async def payfine(message: Message):
     register(message)
-    parts = (message.text or "").split()
+    args = (message.text or "").split()
 
-    if len(parts) < 2 or not parts[1].isdigit():
-        await message.answer("Использование: /payfine ID_штрафа")
+    if len(args) < 2 or not args[1].isdigit():
+        await message.answer("Использование: /payfine номер")
         return
 
-    fine_id = int(parts[1])
+    fine_id = int(args[1])
     row = DB.execute(
         "SELECT * FROM fines WHERE id = ? AND user_id = ? AND paid = 0",
         (fine_id, message.from_user.id)
@@ -938,277 +918,308 @@ async def payfine(message: Message):
         "UPDATE users SET balance = balance - ? WHERE user_id = ?",
         (row["amount"], message.from_user.id)
     )
-    DB.execute(
-        "UPDATE fines SET paid = 1 WHERE id = ?",
-        (fine_id,)
-    )
+    DB.execute("UPDATE fines SET paid = 1 WHERE id = ?", (fine_id,))
     DB.execute(
         "UPDATE government SET budget = budget + ? WHERE id = 1",
         (row["amount"],)
     )
     DB.commit()
-    await message.answer(f"Штраф №{fine_id} оплачен.")
+    await message.answer(f"Штраф оплачен: {money(row['amount'])}")
 
-    @router.message(Command("give"))
+@router.message(Command("give"))
 async def give(message: Message):
-    register(message)
     if not is_admin(message.from_user.id):
-        await deny(message)
+        await message.answer("Недостаточно прав.")
         return
 
-    parts = (message.text or "").split()
-    target = await get_target(
-        message,
-        parts[1] if len(parts) > 1 and not message.reply_to_message else None
-    )
-    index = 1 if message.reply_to_message else 2
+    args = (message.text or "").split()
+    if message.reply_to_message:
+        target = get_user(message.reply_to_message.from_user.id)
+        amount_text = args[1] if len(args) > 1 else ""
+    else:
+        target = find_user(args[1]) if len(args) > 2 else None
+        amount_text = args[2] if len(args) > 2 else ""
 
-    if not target or len(parts) <= index:
+    if not target or not amount_text.isdigit() or int(amount_text) <= 0:
         await message.answer("Использование: /give ID сумма")
         return
 
-    try:
-        amount = int(parts[index])
-    except ValueError:
-        await message.answer("Неверная сумма.")
-        return
-
-    if amount <= 0 or not get_user(target):
-        await message.answer("Игрок не найден или неверная сумма.")
-        return
-
-    DB.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (amount, target))
+    amount = int(amount_text)
+    DB.execute(
+        "UPDATE users SET balance = balance + ? WHERE user_id = ?",
+        (amount, target["user_id"])
+    )
+    log_transaction(target["user_id"], "Выдача администрацией", amount)
     DB.commit()
-    log_transaction(target, "Выдача денег", amount)
-    await message.answer(f"Выдано {money(amount)}.")
+    await message.answer(f"Выдано {target['name']}: {money(amount)}")
 
 
 @router.message(Command("take"))
 async def take(message: Message):
-    register(message)
     if not is_admin(message.from_user.id):
-        await deny(message)
+        await message.answer("Недостаточно прав.")
         return
 
-    parts = (message.text or "").split()
-    target = await get_target(
-        message,
-        parts[1] if len(parts) > 1 and not message.reply_to_message else None
-    )
-    index = 1 if message.reply_to_message else 2
+    args = (message.text or "").split()
+    if message.reply_to_message:
+        target = get_user(message.reply_to_message.from_user.id)
+        amount_text = args[1] if len(args) > 1 else ""
+    else:
+        target = find_user(args[1]) if len(args) > 2 else None
+        amount_text = args[2] if len(args) > 2 else ""
 
-    if not target or len(parts) <= index:
+    if not target or not amount_text.isdigit() or int(amount_text) <= 0:
         await message.answer("Использование: /take ID сумма")
         return
 
-    try:
-        amount = int(parts[index])
-    except ValueError:
-        await message.answer("Неверная сумма.")
+    amount = int(amount_text)
+    if target["balance"] < amount:
+        await message.answer("У игрока недостаточно денег.")
         return
 
-    u = get_user(target)
-    if amount <= 0 or not u or u["balance"] < amount:
-        await message.answer("Игрок не найден или недостаточно денег.")
-        return
-
-    DB.execute("UPDATE users SET balance = balance - ? WHERE user_id = ?", (amount, target))
+    DB.execute(
+        "UPDATE users SET balance = balance - ? WHERE user_id = ?",
+        (amount, target["user_id"])
+    )
+    log_transaction(target["user_id"], "Снятие администрацией", -amount)
     DB.commit()
-    log_transaction(target, "Снятие денег", -amount)
-    await message.answer(f"Снято {money(amount)}.")
+    await message.answer(f"Снято у {target['name']}: {money(amount)}")
 
 
 @router.message(Command("warn"))
 async def warn(message: Message):
-    register(message)
     if not is_admin(message.from_user.id):
-        await deny(message)
+        await message.answer("Недостаточно прав.")
         return
 
-    parts = (message.text or "").split(maxsplit=2)
-    if len(parts) < 3:
-        await message.answer("Использование: /warn ID причина")
-        return
+    args = (message.text or "").split()
+    target = (
+        get_user(message.reply_to_message.from_user.id)
+        if message.reply_to_message else
+        find_user(args[1]) if len(args) > 1 else None
+    )
 
-    target = await get_target(message, parts[1])
-    if not target or not get_user(target):
+    if not target:
         await message.answer("Игрок не найден.")
         return
 
-    DB.execute("UPDATE users SET warnings = warnings + 1 WHERE user_id = ?", (target,))
+    DB.execute(
+        "UPDATE users SET warnings = warnings + 1 WHERE user_id = ?",
+        (target["user_id"],)
+    )
     DB.commit()
-    await message.answer(f"Игрок получил предупреждение.\nПричина: {parts[2]}")
+    await message.answer(f"Игрок {target['name']} получил предупреждение.")
 
 
 @router.message(Command("unwarn"))
 async def unwarn(message: Message):
-    register(message)
     if not is_admin(message.from_user.id):
-        await deny(message)
+        await message.answer("Недостаточно прав.")
         return
 
-    parts = (message.text or "").split()
-    target = await get_target(message, parts[1] if len(parts) > 1 else None)
+    args = (message.text or "").split()
+    target = (
+        get_user(message.reply_to_message.from_user.id)
+        if message.reply_to_message else
+        find_user(args[1]) if len(args) > 1 else None
+    )
 
-    if not target or not get_user(target):
+    if not target:
         await message.answer("Игрок не найден.")
         return
 
     DB.execute(
         "UPDATE users SET warnings = MAX(0, warnings - 1) WHERE user_id = ?",
-        (target,)
+        (target["user_id"],)
     )
     DB.commit()
-    await message.answer("Предупреждение снято.")
+    await message.answer(f"Предупреждение снято у {target['name']}.")
 
 
 @router.message(Command("ban"))
 async def ban(message: Message):
-    register(message)
     if not is_admin(message.from_user.id):
-        await deny(message)
+        await message.answer("Недостаточно прав.")
         return
 
-    parts = (message.text or "").split()
-    target = await get_target(message, parts[1] if len(parts) > 1 else None)
+    args = (message.text or "").split()
+    target = (
+        get_user(message.reply_to_message.from_user.id)
+        if message.reply_to_message else
+        find_user(args[1]) if len(args) > 1 else None
+    )
 
-    if not target or target == OWNER_ID or not get_user(target):
+    if not target or target["user_id"] == OWNER_ID:
         await message.answer("Игрок не найден или действие запрещено.")
         return
 
-    DB.execute("UPDATE users SET banned = 1 WHERE user_id = ?", (target,))
+    DB.execute(
+        "UPDATE users SET banned = 1 WHERE user_id = ?",
+        (target["user_id"],)
+    )
     DB.commit()
-    await message.answer("Игрок заблокирован.")
+    await message.answer(f"Игрок {target['name']} заблокирован.")
 
 
 @router.message(Command("unban"))
 async def unban(message: Message):
-    register(message)
     if not is_admin(message.from_user.id):
-        await deny(message)
+        await message.answer("Недостаточно прав.")
         return
 
-    parts = (message.text or "").split()
-    target = await get_target(message, parts[1] if len(parts) > 1 else None)
+    args = (message.text or "").split()
+    target = (
+        get_user(message.reply_to_message.from_user.id)
+        if message.reply_to_message else
+        find_user(args[1]) if len(args) > 1 else None
+    )
 
     if not target:
-        await message.answer("Укажи ID или @username.")
+        await message.answer("Игрок не найден.")
         return
 
-    DB.execute("UPDATE users SET banned = 0 WHERE user_id = ?", (target,))
+    DB.execute(
+        "UPDATE users SET banned = 0 WHERE user_id = ?",
+        (target["user_id"],)
+    )
     DB.commit()
-    await message.answer("Блокировка снята.")
+    await message.answer(f"Игрок {target['name']} разблокирован.")
 
 
 @router.message(Command("setadmin"))
 async def setadmin(message: Message):
-    register(message)
     if not is_owner(message.from_user.id):
-        await deny(message)
+        await message.answer("Только владелец может назначать администрацию.")
         return
 
-    parts = (message.text or "").split()
-    target = await get_target(message, parts[1] if len(parts) > 1 else None)
+    args = (message.text or "").split()
+    target = (
+        get_user(message.reply_to_message.from_user.id)
+        if message.reply_to_message else
+        find_user(args[1]) if len(args) > 1 else None
+    )
 
-    if not target or target == OWNER_ID or not get_user(target):
-        await message.answer("Игрок не найден.")
+    if not target or target["user_id"] == OWNER_ID:
+        await message.answer("Игрок не найден или это владелец.")
         return
 
-    DB.execute("UPDATE users SET role = 'admin' WHERE user_id = ?", (target,))
+    DB.execute(
+        "UPDATE users SET role = 'admin' WHERE user_id = ?",
+        (target["user_id"],)
+    )
     DB.commit()
-    await message.answer("Администратор назначен.")
+    await message.answer(f"{target['name']} назначен администратором.")
 
 
 @router.message(Command("removeadmin"))
 async def removeadmin(message: Message):
-    register(message)
     if not is_owner(message.from_user.id):
-        await deny(message)
+        await message.answer("Только владелец может снимать администрацию.")
         return
 
-    parts = (message.text or "").split()
-    target = await get_target(message, parts[1] if len(parts) > 1 else None)
+    args = (message.text or "").split()
+    target = (
+        get_user(message.reply_to_message.from_user.id)
+        if message.reply_to_message else
+        find_user(args[1]) if len(args) > 1 else None
+    )
 
-    if not target or target == OWNER_ID or not get_user(target):
-        await message.answer("Игрок не найден.")
+    if not target or target["user_id"] == OWNER_ID:
+        await message.answer("Игрок не найден или это владелец.")
         return
 
-    DB.execute("UPDATE users SET role = 'player' WHERE user_id = ?", (target,))
+    DB.execute(
+        "UPDATE users SET role = 'player' WHERE user_id = ?",
+        (target["user_id"],)
+    )
     DB.commit()
-    await message.answer("Права администратора сняты.")
+    await message.answer(f"Права администратора сняты у {target['name']}.")
 
 
 @router.message(Command("setcreator"))
 async def setcreator(message: Message):
-    register(message)
     if not is_owner(message.from_user.id):
-        await deny(message)
+        await message.answer("Только владелец может назначать создателей.")
         return
 
-    parts = (message.text or "").split()
-    target = await get_target(message, parts[1] if len(parts) > 1 else None)
+    args = (message.text or "").split()
+    target = (
+        get_user(message.reply_to_message.from_user.id)
+        if message.reply_to_message else
+        find_user(args[1]) if len(args) > 1 else None
+    )
 
-    if not target or target == OWNER_ID or not get_user(target):
-        await message.answer("Игрок не найден.")
+    if not target or target["user_id"] == OWNER_ID:
+        await message.answer("Игрок не найден или это владелец.")
         return
 
-    DB.execute("UPDATE users SET role = 'creator' WHERE user_id = ?", (target,))
+    DB.execute(
+        "UPDATE users SET role = 'creator' WHERE user_id = ?",
+        (target["user_id"],)
+    )
     DB.commit()
-    await message.answer("Создатель назначен.")
+    await message.answer(f"{target['name']} назначен создателем.")
 
 
 @router.message(Command("removecreator"))
 async def removecreator(message: Message):
-    register(message)
     if not is_owner(message.from_user.id):
-        await deny(message)
+        await message.answer("Только владелец может снимать создателей.")
         return
 
-    parts = (message.text or "").split()
-    target = await get_target(message, parts[1] if len(parts) > 1 else None)
+    args = (message.text or "").split()
+    target = (
+        get_user(message.reply_to_message.from_user.id)
+        if message.reply_to_message else
+        find_user(args[1]) if len(args) > 1 else None
+    )
 
-    if not target or target == OWNER_ID or not get_user(target):
-        await message.answer("Игрок не найден.")
+    if not target or target["user_id"] == OWNER_ID:
+        await message.answer("Игрок не найден или это владелец.")
         return
 
-    DB.execute("UPDATE users SET role = 'player' WHERE user_id = ?", (target,))
+    DB.execute(
+        "UPDATE users SET role = 'player' WHERE user_id = ?",
+        (target["user_id"],)
+    )
     DB.commit()
-    await message.answer("Статус создателя снят.")
+    await message.answer(f"Статус создателя снят у {target['name']}.")
 
 
 @router.message(Command("admins"))
 async def admins(message: Message):
-    register(message)
     rows = DB.execute(
-        "SELECT name, user_id, role FROM users WHERE role != 'player'"
+        "SELECT name, role FROM users WHERE role != 'player' ORDER BY role"
     ).fetchall()
 
-    text = "РУКОВОДСТВО VERTEX RP\n\n"
+    result = "РУКОВОДСТВО VERTEX RP\n\n"
     for row in rows:
-        text += f"{row['name']} — {row['role']} — {row['user_id']}\n"
+        result += f"{row['name']} — {row['role']}\n"
 
-    await message.answer(text)
+    await message.answer(result)
 
 
 @router.message(Command("stats"))
 async def stats(message: Message):
-    register(message)
-    users = DB.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"]
-    total = DB.execute("SELECT SUM(balance + bank) AS n FROM users").fetchone()["n"] or 0
+    users = DB.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    balance = DB.execute("SELECT SUM(balance) FROM users").fetchone()[0] or 0
     await message.answer(
         f"СТАТИСТИКА VERTEX RP\n\n"
         f"Игроков: {users}\n"
-        f"Денег в экономике: {money(total)}"
+        f"Денег в экономике: {money(balance)}"
     )
 
 
 async def main():
     dp = Dispatcher()
     dp.include_router(router)
+
     print("VERTEX RP запущен")
+
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
 
 
 if __name__ == "__main__":
     asyncio.run(main())
+    
