@@ -986,8 +986,13 @@ async def stats(message: Message):
         )
 
 async def main():
-    print("VERTEX RP запущен")
-    await dp.start_polling(bot)
+    print("VERTEX RP: запуск...")
+    try:
+        await bot.delete_webhook(drop_pending_updates=True)
+        print("Подключение к Telegram...")
+        await dp.start_polling(bot)
+    finally:
+        await bot.session.close()
 
 if __name__ == "__main__":
     asyncio.run(main())
