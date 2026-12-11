@@ -156,19 +156,25 @@ def get_target(message, args):
         return find_user(args[0])
 
     return None
+    
+@router.message(lambda message: message.text and message.text.split()[0] == "/start")
+async def start_new(message: Message):
+    user = register(message)
 
-
-@router.message(Command("start"))
-async def start(message: Message):
-    u = register(message)
-    await message.answer(
-        "VERTEX RP\n\n"
-        f"Добро пожаловать, {u['name']}!\n\n"
-        "Ты зарегистрирован в экономике Польши.\n"
-        f"Баланс: {money(u['balance'])}\n"
-        f"Банк: {money(u['bank'])}\n\n"
-        "Напиши /help, чтобы увидеть команды."
+    greeting = (
+        "━━━━━━━━━━━━━━━━━━\n"
+        "        VERTEX RP\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        f"Приветствуем, {user['name']}!\n\n"
+        "Регистрация успешно завершена.\n"
+        "Государство: Республика Польша\n"
+        f"Твой баланс: {money(user['balance'])}\n"
+        f"Банковский счёт: {money(user['bank'])}\n\n"
+        "Для просмотра команд введи /help\n"
+        "━━━━━━━━━━━━━━━━━━"
     )
+
+    await message.answer(greeting)
 
 
 @router.message(Command("help"))
