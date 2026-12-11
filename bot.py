@@ -135,6 +135,7 @@ def log_transaction(user_id, action, amount):
     DB.commit()
 
 
+
 def find_user(value):
     value = value.strip().lstrip("@")
 
@@ -155,6 +156,7 @@ def get_target(message, args):
         return find_user(args[0])
 
     return None
+
 
 @router.message(Command("start"))
 async def start(message: Message):
