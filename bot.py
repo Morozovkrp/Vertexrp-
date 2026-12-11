@@ -153,8 +153,7 @@ async def get_target(message, value=None):
 
 async def deny(message):
     await message.answer("Недостаточно прав.")
-
-    @router.message(Command("start"))
+@router.message(Command("start"))
 async def start(message: Message):
     u = register(message)
     await message.answer(
