@@ -984,3 +984,10 @@ async def stats(message: Message):
         f"Игроков: {users}\n"
         f"Денег в экономике: {money(total)}"
         )
+
+async def main():
+    print("VERTEX RP запущен")
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
